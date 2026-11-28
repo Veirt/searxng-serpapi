@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "searxng-serpapi"
-version = "0.1.0"
+version = "1.0.0"
 description = "External SearXNG plugin for SerpAPI-backed Google web and image results"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -15,7 +15,7 @@ authors = [
 ]
 keywords = ["searxng", "serpapi", "search", "plugin"]
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 5 - Production/Stable",
   "Environment :: Plugins",
   "Intended Audience :: System Administrators",
   "Programming Language :: Python :: 3",
