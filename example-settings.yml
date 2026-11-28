@@ -1,0 +1,27 @@
+# Example SearXNG settings for the installable searxng-serpapi external plugin.
+# Install this package into the SearXNG Python environment or image first:
+#   pip install searxng-serpapi
+
+use_default_settings: true
+
+plugins:
+  # SearXNG loads the plugin by fully qualified class name. Keep this entry to
+  # SearXNG's plugin activation keys only; SerpAPI options belong in the
+  # top-level `serpapi:` section below, following SearXNG's built-in plugin
+  # pattern for plugin-specific configuration.
+  searxng_serpapi.plugin.SXNGPlugin:
+    active: true
+
+serpapi:
+  # The plugin routes SearXNG's Images category to Google Images automatically.
+  api_key: "YOUR_SERPAPI_KEY_HERE"  # Get from https://serpapi.com/manage-api-key
+  # Or use a list instead of api_key:
+  # api_keys: ["YOUR_FIRST_KEY", "YOUR_SECOND_KEY"]
+  backend: auto
+  # Optional; when omitted, defaults are 10 web results / 50 image results.
+  # results_per_page: 10
+  timeout: 10.0         # Optional; default is 10.0 seconds
+  key_cooldown: 60.0    # Optional; seconds to deprioritize a failing key
+  safe_search: true     # Optional; forward SearXNG SafeSearch level to SerpAPI
+  # language: "en"      # Optional fallback `hl` when search language is all/auto
+  # country: "us"       # Optional fallback two-letter `gl` country code
