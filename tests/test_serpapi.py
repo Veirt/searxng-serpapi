@@ -201,12 +201,26 @@ def test_parse_image_results_extracts_metadata_rejects_unsafe_urls_and_caps() ->
 
 
 def test_classify_response_distinguishes_empty_retryable_and_upstream_errors() -> None:
-    empty = classify_response(
+    empty_via_metadata = classify_response(
         200,
-        {"error": "Google hasn't returned any results for this query."},
+        {
+            "search_metadata": {"status": "Success"},
+            "search_information": {"organic_results_state": "Fully empty"},
+            "error": "Google hasn't returned any results for this query.",
+        },
         backend=Backend.GOOGLE,
     )
-    assert isinstance(empty, EmptyResults)
+    assert isinstance(empty_via_metadata, EmptyResults)
+
+    empty_via_state = classify_response(
+        200,
+        {
+            "search_information": {"organic_results_state": "Fully empty"},
+            "error": "No results.",
+        },
+        backend=Backend.GOOGLE,
+    )
+    assert isinstance(empty_via_state, EmptyResults)
 
     rate_limited = classify_response(
         429,
@@ -226,21 +240,21 @@ def test_classify_response_distinguishes_empty_retryable_and_upstream_errors() -
     assert isinstance(invalid_key, RetryNextKey)
     assert invalid_key.kind is KeyFailureKind.AUTH
 
-    quota_mentioning_api_key = classify_response(
-        200,
-        {"error": "API key rate limit exceeded."},
+    forbidden_key = classify_response(
+        403,
+        {"error": "Account disabled."},
         backend=Backend.GOOGLE,
     )
-    assert isinstance(quota_mentioning_api_key, RetryNextKey)
-    assert quota_mentioning_api_key.kind is KeyFailureKind.RATE_LIMIT
+    assert isinstance(forbidden_key, RetryNextKey)
+    assert forbidden_key.kind is KeyFailureKind.AUTH
 
-    quota_in_200 = classify_response(
+    error_in_200 = classify_response(
         200,
-        {"error": "Your account has exceeded the monthly searches limit."},
+        {"error": "Search failed."},
         backend=Backend.GOOGLE,
     )
-    assert isinstance(quota_in_200, RetryNextKey)
-    assert quota_in_200.kind is KeyFailureKind.RATE_LIMIT
+    assert isinstance(error_in_200, UpstreamError)
+    assert error_in_200.status_code == 200
 
     upstream = classify_response(502, "bad gateway", backend=Backend.GOOGLE)
     assert isinstance(upstream, UpstreamError)
@@ -433,7 +447,13 @@ def test_client_empty_results_clears_cooldown_without_retrying_other_keys() -> N
     def fake_get(url: str, *, params: Mapping[str, str | int], timeout: float) -> HttpResponse:
         nonlocal calls
         calls += 1
-        return FakeResponse({"error": "Google hasn't returned any results for this query."})
+        return FakeResponse(
+            {
+                "search_metadata": {"status": "Success"},
+                "search_information": {"organic_results_state": "Fully empty"},
+                "error": "Google hasn't returned any results for this query.",
+            }
+        )
 
     client = SerpApiClient(ring, fake_get)
     assert client.search(SearchRequest(query="obscure", backend=Backend.GOOGLE)) == ()

@@ -21,30 +21,6 @@ MAX_RETRY_AFTER_S = 3600.0
 _DEFAULT_LOGGER = logging.getLogger(__name__)
 _API_KEY_PARAM_RE = re.compile(r"(api_key=)[^&\s\"']+", re.IGNORECASE)
 
-_RATE_LIMIT_MARKERS = (
-    "quota",
-    "rate limit",
-    "too many requests",
-    "run out of searches",
-    "searches limit",
-    "search limit",
-    "monthly limit",
-)
-
-_AUTH_ERROR_MARKERS = (
-    "invalid api key",
-    "invalid key",
-    "api key",
-    "api_key",
-    "unauthorized",
-    "authentication",
-)
-
-_EMPTY_RESULTS_MARKERS = (
-    "hasn't returned any results",
-    "has not returned any results",
-)
-
 
 @dataclass(frozen=True, slots=True)
 class SearchRequest:
@@ -385,7 +361,9 @@ def classify_response(
 
     error_text = _extract_error(payload_map)
     if error_text:
-        return _classify_error_text(status_code, error_text, retry_after)
+        if status_code == 200 and _is_empty_success(payload_map):
+            return EmptyResults()
+        return UpstreamError(status_code=status_code, message=redact_secrets(error_text))
 
     if status_code >= 400:
         return UpstreamError(status_code=status_code, message=f"HTTP {status_code}")
@@ -435,27 +413,12 @@ def redact_secrets(text: str, secrets: Sequence[str] = ()) -> str:
     return scrubbed
 
 
-def _classify_error_text(
-    status_code: int,
-    error_text: str,
-    retry_after: float | None,
-) -> ResponseOutcome:
-    folded = error_text.casefold()
-    if status_code == 200 and any(marker in folded for marker in _EMPTY_RESULTS_MARKERS):
-        return EmptyResults()
-    if any(marker in folded for marker in _RATE_LIMIT_MARKERS):
-        return RetryNextKey(
-            reason=redact_secrets(error_text),
-            kind=KeyFailureKind.RATE_LIMIT,
-            retry_after_s=retry_after,
-        )
-    if any(marker in folded for marker in _AUTH_ERROR_MARKERS):
-        return RetryNextKey(
-            reason=redact_secrets(error_text),
-            kind=KeyFailureKind.AUTH,
-            retry_after_s=retry_after,
-        )
-    return UpstreamError(status_code=status_code, message=redact_secrets(error_text))
+def _is_empty_success(payload_map: Mapping[object, object]) -> bool:
+    metadata = _as_mapping(payload_map.get("search_metadata"))
+    if metadata is not None and metadata.get("status") == "Success":
+        return True
+    search_info = _as_mapping(payload_map.get("search_information"))
+    return search_info is not None and search_info.get("organic_results_state") == "Fully empty"
 
 
 def _parse_http_date_retry_after(raw_value: str, *, now: datetime | None) -> float | None:
