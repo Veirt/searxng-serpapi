@@ -193,22 +193,26 @@ def _resolve_api_keys(
     settings_block: Mapping[str, object],
     environ: Mapping[str, str],
 ) -> tuple[str, ...]:
-    api_keys = _parse_api_keys_field(settings_block.get("api_keys"), field_name="api_keys")
+    api_keys = _parse_key_list(settings_block.get("api_keys"), field_name="api_keys")
     if api_keys:
         return api_keys
 
-    api_keys = _parse_scalar_or_json_keys(settings_block.get("api_key"), field_name="api_key")
-    if api_keys:
-        return api_keys
+    api_key = _parse_single_key(settings_block.get("api_key"), field_name="api_key")
+    if api_key:
+        return (api_key,)
 
-    api_keys = _parse_scalar_or_json_keys(
-        environ.get("SERPAPI_API_KEY"), field_name="SERPAPI_API_KEY"
+    env_keys = _parse_json_key_array(
+        environ.get("SERPAPI_API_KEYS", ""), field_name="SERPAPI_API_KEYS"
     )
-    if api_keys:
-        return api_keys
+    if env_keys:
+        return env_keys
+
+    env_key = _parse_single_key(environ.get("SERPAPI_API_KEY"), field_name="SERPAPI_API_KEY")
+    if env_key:
+        return (env_key,)
 
     raise ConfigError(
-        "missing SerpAPI API key; set serpapi.api_keys, serpapi.api_key, or SERPAPI_API_KEY"
+        "missing SerpAPI API key; set serpapi.api_key, serpapi.api_keys, or SERPAPI_API_KEY"
     )
 
 
@@ -218,41 +222,26 @@ def _as_object_list(value: object) -> list[object] | None:
     return list(cast(Sequence[object], value))
 
 
-def _parse_api_keys_field(value: object, *, field_name: str) -> tuple[str, ...]:
+def _parse_key_list(value: object, *, field_name: str) -> tuple[str, ...]:
     if value is None:
         return ()
-
-    if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return ()
-        return _parse_json_key_array(stripped, field_name=field_name)
-
     items = _as_object_list(value)
     if items is None:
         raise ConfigError(f"{field_name} must be a list of strings")
     return _normalize_key_items(items, field_name=field_name)
 
 
-def _parse_scalar_or_json_keys(value: object, *, field_name: str) -> tuple[str, ...]:
+def _parse_single_key(value: object, *, field_name: str) -> str:
     if value is None:
-        return ()
-
-    if isinstance(value, str):
-        normalized = value.strip()
-        if not normalized:
-            return ()
-        if normalized.startswith("["):
-            return _parse_json_key_array(normalized, field_name=field_name)
-        return (normalized,)
-
-    items = _as_object_list(value)
-    if items is None:
-        raise ConfigError(f"{field_name} must be a string or list of strings")
-    return _normalize_key_items(items, field_name=field_name)
+        return ""
+    if not isinstance(value, str):
+        raise ConfigError(f"{field_name} must be a string")
+    return value.strip()
 
 
 def _parse_json_key_array(raw_json: str, *, field_name: str) -> tuple[str, ...]:
+    if not raw_json.strip():
+        return ()
     try:
         decoded: object = json.loads(raw_json)
     except json.JSONDecodeError as exc:

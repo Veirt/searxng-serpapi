@@ -201,7 +201,7 @@ def test_post_search_forwards_filters_locale_with_script_and_sets_paging() -> No
         result_container=SimpleNamespace(redirect_url=None, paging=False),
     )
     plugin.post_search(None, sr_search)
-    assert captured_params[1]["hl"] == "sr"
+    assert captured_params[1]["hl"] == "sr-rs"
     assert captured_params[1]["gl"] == "rs"
 
     img_rc = SimpleNamespace(redirect_url=None, paging=False)
@@ -239,6 +239,31 @@ def test_post_search_forwards_filters_locale_with_script_and_sets_paging() -> No
         "hl": "en",
         "gl": "us",
     }
+
+
+def test_post_search_prefers_parsed_searx_locale_over_lang_string() -> None:
+    plugin = SXNGPlugin(_plugin_entry(active=True))
+    captured: list[dict[str, str | int]] = []
+
+    def fake_get(url: str, *, params: Mapping[str, str | int], timeout: float) -> HttpResponse:
+        captured.append(dict(params))
+        return FakeResponse({"organic_results": [{"title": "Hit", "link": "https://example.test"}]})
+
+    assert plugin.configure({"api_key": "k", "country": "us"}, environ={}, http_get=fake_get)
+
+    def search_with(locale: object) -> SimpleNamespace:
+        return SimpleNamespace(
+            search_query=SimpleNamespace(
+                query="q", pageno=1, categories=["general"], lang="ignored", locale=locale
+            ),
+            result_container=SimpleNamespace(redirect_url=None, paging=False),
+        )
+
+    plugin.post_search(None, search_with(SimpleNamespace(language="en", territory="GB")))
+    plugin.post_search(None, search_with(SimpleNamespace(language="fr", territory=None)))
+
+    assert (captured[0]["hl"], captured[0]["gl"]) == ("en-gb", "gb")
+    assert (captured[1]["hl"], captured[1]["gl"]) == ("fr", "us")
 
 
 def test_post_search_uses_typed_searx_result_types_and_registers_score_metric() -> None:

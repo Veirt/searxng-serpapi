@@ -172,7 +172,7 @@ class SerpApiClient:
                 )
                 return ()
 
-            status_code = _extract_status_code(response)
+            status_code = response.status_code
             payload, json_error = _decode_json(response)
             headers = _extract_headers(response)
             outcome = classify_response(
@@ -439,13 +439,6 @@ def _parse_http_date_retry_after(raw_value: str, *, now: datetime | None) -> flo
     if not math.isfinite(delta):
         return None
     return min(max(delta, 0.0), MAX_RETRY_AFTER_S)
-
-
-def _extract_status_code(response: HttpResponse) -> int:
-    raw = getattr(response, "status_code", 200)
-    if isinstance(raw, int) and not isinstance(raw, bool):
-        return raw
-    return 200
 
 
 def _decode_json(response: HttpResponse) -> tuple[object, str | None]:

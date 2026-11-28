@@ -13,26 +13,26 @@ from searxng_serpapi.config import (
 )
 
 
-def test_parse_config_precedence_prefers_api_keys_then_api_key_then_env() -> None:
-    env = {"SERPAPI_API_KEY": '["env-one", "env-two", "env-one"]'}
+def test_parse_config_key_precedence() -> None:
+    env = {
+        "SERPAPI_API_KEYS": '["env-one", "env-two", "env-one"]',
+        "SERPAPI_API_KEY": "env-single",
+    }
 
     cfg_list = parse_config(
-        {"api_keys": [" cfg-one ", "", "cfg-two", "cfg-one"], "api_key": "legacy"},
+        {"api_keys": [" cfg-one ", "", "cfg-two", "cfg-one"], "api_key": "single"},
         environ=env,
     )
     assert cfg_list.api_keys == ("cfg-one", "cfg-two")
 
-    cfg_json_list = parse_config({"api_keys": '["json-one", "json-two"]'}, environ=env)
-    assert cfg_json_list.api_keys == ("json-one", "json-two")
-
     cfg_single = parse_config({"api_key": "  single  "}, environ=env)
     assert cfg_single.api_keys == ("single",)
 
-    cfg_single_json = parse_config({"api_key": '["single-json"]'}, environ=env)
-    assert cfg_single_json.api_keys == ("single-json",)
+    cfg_env_list = parse_config({}, environ=env)
+    assert cfg_env_list.api_keys == ("env-one", "env-two")
 
-    cfg_env = parse_config({}, environ=env)
-    assert cfg_env.api_keys == ("env-one", "env-two")
+    cfg_env_single = parse_config({}, environ={"SERPAPI_API_KEY": "env-single"})
+    assert cfg_env_single.api_keys == ("env-single",)
 
 
 def test_parse_config_validates_all_fields_and_redacts_repr() -> None:
@@ -69,7 +69,6 @@ def test_parse_config_validates_all_fields_and_redacts_repr() -> None:
         {"api_keys": '"scalar-json-string"'},
         {"api_keys": ["valid", 123]},
         {"api_keys": 123},
-        {"api_key": "[broken-json"},
         {"api_key": 123},
         {"api_key": "k", "backend": "bing"},
         {"api_key": "k", "backend": 123},
@@ -94,6 +93,13 @@ def test_parse_config_validates_all_fields_and_redacts_repr() -> None:
 def test_parse_config_rejects_invalid_settings(settings: dict[str, object]) -> None:
     with pytest.raises(ConfigError):
         parse_config(settings, environ={})
+
+
+def test_parse_config_rejects_malformed_env_key_array() -> None:
+    with pytest.raises(ConfigError):
+        parse_config({}, environ={"SERPAPI_API_KEYS": "[broken-json"})
+    with pytest.raises(ConfigError):
+        parse_config({}, environ={"SERPAPI_API_KEYS": '"not-a-list"'})
 
 
 def test_serpapi_config_enforces_direct_construction_invariants() -> None:

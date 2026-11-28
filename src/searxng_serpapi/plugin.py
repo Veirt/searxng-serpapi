@@ -95,7 +95,6 @@ class _UnsetType:
 
 
 _UNSET = _UnsetType()
-_REGIONAL_HL = frozenset({"zh-tw", "zh-cn", "zh-hk", "pt-br", "pt-pt"})
 
 
 class SearxHost:
@@ -322,19 +321,12 @@ def _searx_http_get(
     network_mod = importlib.import_module("searx.network")
     network_get = cast(Callable[..., HttpResponse], network_mod.get)
 
-    try:
-        return network_get(
-            url,
-            params=dict(params),
-            timeout=timeout,
-            raise_for_httperror=False,
-        )
-    except TypeError:
-        return network_get(
-            url,
-            params=dict(params),
-            timeout=timeout,
-        )
+    return network_get(
+        url,
+        params=dict(params),
+        timeout=timeout,
+        raise_for_httperror=False,
+    )
 
 
 def _build_search_request(search: object, config: SerpApiConfig) -> SearchRequest | None:
@@ -407,27 +399,26 @@ def _extract_time_range(search_query: object) -> TimeRange | None:
 
 
 def _extract_locale(search_query: object, config: SerpApiConfig) -> tuple[str, str]:
+    locale = getattr(search_query, "locale", None)
+    language = getattr(locale, "language", None)
+    if isinstance(language, str) and language:
+        territory = getattr(locale, "territory", None)
+        region = territory.lower() if isinstance(territory, str) else ""
+        return _join_locale(language.lower(), region, config)
+
     raw_lang = getattr(search_query, "lang", "")
     lang = raw_lang.strip().lower().replace("_", "-") if isinstance(raw_lang, str) else ""
-
-    if not lang or lang in {"all", "auto"}:
-        return config.language, config.country
-
     parts = [part for part in lang.split("-") if part]
-    if not parts:
+    if not parts or lang in {"all", "auto"}:
         return config.language, config.country
 
-    base = parts[0]
-    region = ""
-    for part in parts[1:]:
-        if len(part) == 2 and part.isascii() and part.isalpha():
-            region = part
-            break
+    region = next((p for p in parts[1:] if len(p) == 2 and p.isascii() and p.isalpha()), "")
+    return _join_locale(parts[0], region, config)
 
-    hl_candidate = f"{base}-{region}" if region else base
-    hl = hl_candidate if hl_candidate in _REGIONAL_HL else base
-    gl = region or config.country
-    return hl, gl
+
+def _join_locale(language: str, region: str, config: SerpApiConfig) -> tuple[str, str]:
+    hl = f"{language}-{region}" if region else language
+    return hl, region or config.country
 
 
 def _result_to_dict(item: SearchResult) -> dict[str, str]:
