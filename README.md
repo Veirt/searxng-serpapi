@@ -11,17 +11,17 @@ settings.
 
 ## Installation
 
-Install from GitHub into the Python environment running SearXNG:
+Install from PyPI into the Python environment running SearXNG:
 
 ```bash
-pip install git+https://github.com/veirt/searxng-serpapi.git
+pip install searxng-serpapi
 ```
 
 In a Docker image:
 
 ```dockerfile
 FROM searxng/searxng:latest
-RUN pip install git+https://github.com/veirt/searxng-serpapi.git
+RUN pip install searxng-serpapi
 ```
 
 From a local checkout:
@@ -49,7 +49,6 @@ plugins:
 serpapi:
   api_key: "YOUR_SERPAPI_KEY_HERE"
   backend: auto
-  # results_per_page: 10
   timeout: 10.0
   safe_search: true
   # language: "en"
@@ -63,7 +62,6 @@ See [example-settings.yml](example-settings.yml) for a full example.
 | `serpapi.api_key` | none | SerpAPI API key. |
 | `SERPAPI_API_KEY` | none | Environment variable fallback for the SerpAPI API key. |
 | `serpapi.backend` | `auto` | `auto`, `google`, or `google_images`. |
-| `serpapi.results_per_page` | `10` web, `50` images | Positive integer. Sent as `num` for web searches when set to a value other than 10, and caps image results. |
 | `serpapi.timeout` | `10.0` | Request timeout in seconds. |
 | `serpapi.safe_search` | `true` | Forward SearXNG safe search to SerpAPI. |
 | `serpapi.language` | `""` | Fallback `hl` language code when the SearXNG query language is `all` or `auto`. |

@@ -11,11 +11,11 @@ license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
-  { name = "SearXNG SerpAPI contributors" },
+  { name = "Veirt", email = "veirt@duck.com" },
 ]
 keywords = ["searxng", "serpapi", "search", "plugin"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 3 - Alpha",
   "Environment :: Plugins",
   "Intended Audience :: System Administrators",
   "Programming Language :: Python :: 3",
@@ -33,6 +33,7 @@ dependencies = []
 [project.urls]
 Homepage = "https://github.com/veirt/searxng-serpapi"
 Repository = "https://github.com/veirt/searxng-serpapi"
+Issues = "https://github.com/veirt/searxng-serpapi/issues"
 SerpAPI = "https://serpapi.com/search-api"
 SearXNG = "https://docs.searxng.org/"
 
