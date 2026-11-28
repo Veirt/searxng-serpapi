@@ -40,7 +40,6 @@ def test_parse_config_validates_all_fields_and_redacts_repr() -> None:
         {
             "api_key": "secret-key",
             "backend": "google_images",
-            "results_per_page": 25,
             "timeout": 3.5,
             "key_cooldown": 15,
             "language": "zh_TW",
@@ -51,7 +50,6 @@ def test_parse_config_validates_all_fields_and_redacts_repr() -> None:
     )
 
     assert cfg.backend is BackendSelection.GOOGLE_IMAGES
-    assert cfg.results_per_page == 25
     assert cfg.timeout_s == 3.5
     assert cfg.key_cooldown_s == 15.0
     assert cfg.language == "zh-tw"
@@ -72,12 +70,6 @@ def test_parse_config_validates_all_fields_and_redacts_repr() -> None:
         {"api_key": 123},
         {"api_key": "k", "backend": "bing"},
         {"api_key": "k", "backend": 123},
-        {"api_key": "k", "results_per_page": 0},
-        {"api_key": "k", "results_per_page": "0"},
-        {"api_key": "k", "results_per_page": True},
-        {"api_key": "k", "results_per_page": 2.5},
-        {"api_key": "k", "results_per_page": -1},
-        {"api_key": "k", "results_per_page": "abc"},
         {"api_key": "k", "timeout": True},
         {"api_key": "k", "timeout": 0},
         {"api_key": "k", "timeout": -5},

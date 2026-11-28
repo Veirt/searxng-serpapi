@@ -102,13 +102,12 @@ class KeyRing:
         key: str,
         *,
         kind: KeyFailureKind = KeyFailureKind.RATE_LIMIT,
-        retry_after_s: float | None = None,
     ) -> float:
         """Put ``key`` in cooldown so healthy keys are tried first; return applied seconds."""
         if key not in self._key_set:
             return 0.0
 
-        duration = self._resolve_cooldown(kind=kind, retry_after_s=retry_after_s)
+        duration = self._cooldown_for(kind)
         if duration <= 0:
             return 0.0
 
@@ -127,19 +126,7 @@ class KeyRing:
         with self._lock:
             self._cooldown_until.pop(key, None)
 
-    def _resolve_cooldown(
-        self,
-        *,
-        kind: KeyFailureKind,
-        retry_after_s: float | None,
-    ) -> float:
-        if (
-            retry_after_s is not None
-            and not isinstance(retry_after_s, bool)
-            and math.isfinite(retry_after_s)
-            and retry_after_s >= 0
-        ):
-            return float(retry_after_s)
+    def _cooldown_for(self, kind: KeyFailureKind) -> float:
         if kind is KeyFailureKind.AUTH:
             return max(self._cooldown_s, self._auth_cooldown_s)
         return self._cooldown_s

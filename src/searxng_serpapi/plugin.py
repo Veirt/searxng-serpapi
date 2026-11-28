@@ -349,7 +349,6 @@ def _build_search_request(search: object, config: SerpApiConfig) -> SearchReques
         query=raw_query.strip(),
         backend=backend,
         pageno=pageno,
-        results_per_page=config.results_per_page,
         safesearch=safesearch,
         time_range=time_range,
         hl=hl,

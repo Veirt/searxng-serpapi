@@ -11,16 +11,12 @@ from dataclasses import dataclass, field
 from enum import Enum, IntEnum
 from typing import cast
 
-DEFAULT_WEB_RESULTS_PER_PAGE = 10
-DEFAULT_IMAGE_RESULTS_PER_PAGE = 50
-
 _DEFAULT_LOGGER = logging.getLogger(__name__)
 _KNOWN_CONFIG_KEYS = frozenset(
     {
         "api_keys",
         "api_key",
         "backend",
-        "results_per_page",
         "timeout",
         "key_cooldown",
         "language",
@@ -39,15 +35,6 @@ class Backend(str, Enum):
 
     GOOGLE = "google"
     GOOGLE_IMAGES = "google_images"
-
-    @property
-    def default_results_per_page(self) -> int:
-        """Default page size for this SerpAPI backend."""
-        match self:
-            case Backend.GOOGLE:
-                return DEFAULT_WEB_RESULTS_PER_PAGE
-            case Backend.GOOGLE_IMAGES:
-                return DEFAULT_IMAGE_RESULTS_PER_PAGE
 
 
 class BackendSelection(str, Enum):
@@ -101,10 +88,6 @@ class SafeSearch(IntEnum):
         return "off" if self is SafeSearch.OFF else "active"
 
 
-def _is_positive_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
-
-
 def _is_finite_number(value: object, *, minimum: float, inclusive: bool) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
@@ -127,7 +110,6 @@ class SerpApiConfig:
 
     api_keys: tuple[str, ...] = field(repr=False)
     backend: BackendSelection = BackendSelection.AUTO
-    results_per_page: int | None = None
     timeout_s: float = 10.0
     key_cooldown_s: float = 60.0
     language: str = ""
@@ -139,8 +121,6 @@ class SerpApiConfig:
             raise ConfigError("at least one non-empty SerpAPI key is required")
         if len(set(self.api_keys)) != len(self.api_keys):
             raise ConfigError("api_keys must not contain duplicate keys")
-        if self.results_per_page is not None and not _is_positive_int(self.results_per_page):
-            raise ConfigError("results_per_page must be a positive integer")
         if not _is_finite_number(self.timeout_s, minimum=0.0, inclusive=False):
             raise ConfigError("timeout must be a positive finite number")
         if not _is_finite_number(self.key_cooldown_s, minimum=0.0, inclusive=True):
@@ -159,7 +139,6 @@ def parse_config(
     return SerpApiConfig(
         api_keys=_resolve_api_keys(settings_block, env),
         backend=_parse_backend(settings_block.get("backend")),
-        results_per_page=_parse_results_per_page(settings_block.get("results_per_page")),
         timeout_s=_parse_positive_float(settings_block.get("timeout", 10.0), "timeout"),
         key_cooldown_s=_parse_non_negative_float(
             settings_block.get("key_cooldown", 60.0), "key_cooldown"
@@ -278,27 +257,6 @@ def _parse_backend(raw: object) -> BackendSelection:
         return BackendSelection(normalized)
     except ValueError as exc:
         raise ConfigError(f"unsupported SerpAPI backend: {raw!r}") from exc
-
-
-def _parse_results_per_page(raw: object) -> int | None:
-    if raw is None:
-        return None
-    if isinstance(raw, str):
-        stripped = raw.strip()
-        if not stripped:
-            return None
-        try:
-            number = int(stripped)
-        except ValueError as exc:
-            raise ConfigError("results_per_page must be a positive integer") from exc
-    elif isinstance(raw, int) and not isinstance(raw, bool):
-        number = raw
-    else:
-        raise ConfigError("results_per_page must be a positive integer")
-
-    if number < 1:
-        raise ConfigError("results_per_page must be a positive integer")
-    return number
 
 
 def _parse_positive_float(raw: object, name: str) -> float:

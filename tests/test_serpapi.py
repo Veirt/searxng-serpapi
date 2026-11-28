@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from datetime import datetime, timezone
 
 import pytest
 
@@ -21,7 +20,6 @@ from searxng_serpapi.serpapi import (
     build_query_params,
     classify_response,
     parse_results,
-    parse_retry_after,
     redact_secrets,
 )
 
@@ -58,10 +56,6 @@ def test_search_request_rejects_invalid_inputs() -> None:
         SearchRequest(query="hello", pageno=0)
     with pytest.raises(ValueError, match="pageno"):
         SearchRequest(query="hello", pageno=True)
-    with pytest.raises(ValueError, match="results_per_page"):
-        SearchRequest(query="hello", results_per_page=0)
-    with pytest.raises(ValueError, match="results_per_page"):
-        SearchRequest(query="hello", results_per_page=True)
 
 
 def test_build_query_params_web_with_filters_and_pagination() -> None:
@@ -69,7 +63,6 @@ def test_build_query_params_web_with_filters_and_pagination() -> None:
         query="python typing",
         backend=Backend.GOOGLE,
         pageno=3,
-        results_per_page=7,
         safesearch=SafeSearch.STRICT,
         time_range=TimeRange.WEEK,
         hl="en",
@@ -80,8 +73,7 @@ def test_build_query_params_web_with_filters_and_pagination() -> None:
         "engine": "google",
         "q": "python typing",
         "api_key": "secret-key",
-        "start": 14,
-        "num": 7,
+        "start": 20,
         "safe": "active",
         "tbs": "qdr:w",
         "hl": "en",
@@ -89,7 +81,7 @@ def test_build_query_params_web_with_filters_and_pagination() -> None:
     }
 
 
-def test_build_query_params_omits_default_num_and_uses_ijn_for_images() -> None:
+def test_build_query_params_pages_web_by_start_and_images_by_ijn() -> None:
     web_req = SearchRequest(query="python", backend=Backend.GOOGLE, pageno=2)
     assert build_query_params(web_req, api_key="secret-key") == {
         "engine": "google",
@@ -113,7 +105,7 @@ def test_build_query_params_omits_default_num_and_uses_ijn_for_images() -> None:
     }
 
 
-def test_parse_web_results_filters_incomplete_non_http_and_caps_max_results() -> None:
+def test_parse_web_results_filters_incomplete_and_non_http_urls() -> None:
     results = parse_results(
         {
             "organic_results": [
@@ -126,7 +118,7 @@ def test_parse_web_results_filters_incomplete_non_http_and_caps_max_results() ->
                 {
                     "title": "Second",
                     "link": "https://example.test/second",
-                    "snippet": "Skipped by cap.",
+                    "snippet": "Second hit.",
                 },
                 {"title": "XSS", "link": "javascript:alert(1)", "snippet": "bad"},
                 {"title": "Missing link", "snippet": "skip"},
@@ -135,7 +127,6 @@ def test_parse_web_results_filters_incomplete_non_http_and_caps_max_results() ->
             ]
         },
         Backend.GOOGLE,
-        max_results=1,
     )
 
     assert results == (
@@ -144,10 +135,15 @@ def test_parse_web_results_filters_incomplete_non_http_and_caps_max_results() ->
             title="Python",
             content="Official site.",
         ),
+        WebResult(
+            url="https://example.test/second",
+            title="Second",
+            content="Second hit.",
+        ),
     )
 
 
-def test_parse_image_results_extracts_metadata_rejects_unsafe_urls_and_caps() -> None:
+def test_parse_image_results_extracts_metadata_and_rejects_unsafe_urls() -> None:
     results = parse_results(
         {
             "images_results": [
@@ -169,7 +165,7 @@ def test_parse_image_results_extracts_metadata_rejects_unsafe_urls_and_caps() ->
                     "original_height": 800,
                 },
                 {
-                    "title": "Capped",
+                    "title": "Plain",
                     "link": "https://example.test/cat3",
                     "original": "https://cdn.example.test/cat3.jpg",
                 },
@@ -177,7 +173,6 @@ def test_parse_image_results_extracts_metadata_rejects_unsafe_urls_and_caps() ->
             ]
         },
         Backend.GOOGLE_IMAGES,
-        max_results=2,
     )
 
     assert results == (
@@ -197,6 +192,11 @@ def test_parse_image_results_extracts_metadata_rejects_unsafe_urls_and_caps() ->
             source="",
             resolution="",
         ),
+        ImageResult(
+            url="https://example.test/cat3",
+            img_src="https://cdn.example.test/cat3.jpg",
+            title="Plain",
+        ),
     )
 
 
@@ -212,25 +212,13 @@ def test_classify_response_distinguishes_empty_retryable_and_upstream_errors() -
     )
     assert isinstance(empty_via_metadata, EmptyResults)
 
-    empty_via_state = classify_response(
-        200,
-        {
-            "search_information": {"organic_results_state": "Fully empty"},
-            "error": "No results.",
-        },
-        backend=Backend.GOOGLE,
-    )
-    assert isinstance(empty_via_state, EmptyResults)
-
     rate_limited = classify_response(
         429,
         {"error": "You have run out of searches."},
-        headers={"Retry-After": "120"},
         backend=Backend.GOOGLE,
     )
     assert isinstance(rate_limited, RetryNextKey)
     assert rate_limited.kind is KeyFailureKind.RATE_LIMIT
-    assert rate_limited.retry_after_s == 120.0
 
     invalid_key = classify_response(
         401,
@@ -272,13 +260,11 @@ def test_classify_response_handles_non_json_bodies() -> None:
     non_json_429 = classify_response(
         429,
         None,
-        headers={"Retry-After": "45"},
         backend=Backend.GOOGLE,
         json_error="Expecting value",
     )
     assert isinstance(non_json_429, RetryNextKey)
     assert non_json_429.kind is KeyFailureKind.RATE_LIMIT
-    assert non_json_429.retry_after_s == 45.0
 
     non_json_401 = classify_response(
         401,
@@ -306,30 +292,6 @@ def test_classify_response_handles_non_json_bodies() -> None:
     )
     assert isinstance(non_json_200, UpstreamError)
     assert non_json_200.status_code == 200
-
-
-def test_parse_retry_after_supports_seconds_http_date_and_rejects_non_finite() -> None:
-    assert parse_retry_after({"retry-after": "120"}) == 120.0
-    assert parse_retry_after({"Retry-After": "99999"}) == 3600.0
-    assert parse_retry_after({"Retry-After": "nan"}) is None
-    assert parse_retry_after({"Retry-After": "inf"}) is None
-    assert parse_retry_after({"Retry-After": "-5"}) is None
-
-    now = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-    assert (
-        parse_retry_after(
-            {"Retry-After": "Thu, 01 Jan 2026 12:02:30 GMT"},
-            now=now,
-        )
-        == 150.0
-    )
-    assert (
-        parse_retry_after(
-            {"Retry-After": "Thu, 01 Jan 2026 11:59:00 GMT"},
-            now=now,
-        )
-        == 0.0
-    )
 
 
 def test_redact_secrets_scrubs_query_params_encoded_and_overlapping_keys() -> None:
@@ -394,9 +356,7 @@ def test_client_falls_back_on_non_json_429_and_401() -> None:
     clock = FakeClock()
     ring = KeyRing(("key-one", "key-two", "key-three"), cooldown_s=60.0, clock=clock)
     responses = [
-        FakeResponse(
-            ValueError("<html>429</html>"), status_code=429, headers={"Retry-After": "90"}
-        ),
+        FakeResponse(ValueError("<html>429</html>"), status_code=429),
         FakeResponse(ValueError("Unauthorized"), status_code=401),
         FakeResponse({"organic_results": [{"title": "Ok", "link": "https://example.test"}]}),
     ]
@@ -411,7 +371,7 @@ def test_client_falls_back_on_non_json_429_and_401() -> None:
     assert ring.order() == ("key-three", "key-one", "key-two")
 
 
-def test_client_enforces_results_per_page_for_google_images() -> None:
+def test_client_returns_every_image_on_the_page() -> None:
     ring = KeyRing(("key-one",), clock=FakeClock())
     images_payload = {
         "images_results": [
@@ -429,14 +389,9 @@ def test_client_enforces_results_per_page_for_google_images() -> None:
 
     client = SerpApiClient(ring, fake_get)
 
-    default_capped = client.search(SearchRequest(query="cats", backend=Backend.GOOGLE_IMAGES))
-    assert len(default_capped) == 50
-    assert isinstance(default_capped[0], ImageResult)
-
-    explicit_capped = client.search(
-        SearchRequest(query="cats", backend=Backend.GOOGLE_IMAGES, results_per_page=3)
-    )
-    assert len(explicit_capped) == 3
+    results = client.search(SearchRequest(query="cats", backend=Backend.GOOGLE_IMAGES))
+    assert len(results) == 60
+    assert isinstance(results[0], ImageResult)
 
 
 def test_client_empty_results_clears_cooldown_without_retrying_other_keys() -> None:

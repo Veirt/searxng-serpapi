@@ -7,16 +7,15 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from typing import Protocol, cast
 from urllib.parse import quote, urlsplit
 
-from .config import DEFAULT_WEB_RESULTS_PER_PAGE, Backend, SafeSearch, TimeRange
+from .config import Backend, SafeSearch, TimeRange
 from .keys import KeyFailureKind, KeyRing
 
 BASE_URL = "https://serpapi.com/search.json"
-MAX_RETRY_AFTER_S = 3600.0
+# Google web results are always 10 per page; ``start`` is the result offset.
+GOOGLE_PAGE_SIZE = 10
 
 _DEFAULT_LOGGER = logging.getLogger(__name__)
 _API_KEY_PARAM_RE = re.compile(r"(api_key=)[^&\s\"']+", re.IGNORECASE)
@@ -29,7 +28,6 @@ class SearchRequest:
     query: str
     backend: Backend = Backend.GOOGLE
     pageno: int = 1
-    results_per_page: int | None = None
     safesearch: SafeSearch | None = None
     time_range: TimeRange | None = None
     hl: str = ""
@@ -40,17 +38,6 @@ class SearchRequest:
             raise ValueError("query must not be empty")
         if isinstance(self.pageno, bool) or self.pageno < 1:
             raise ValueError("pageno must be a positive integer")
-        if self.results_per_page is not None and (
-            isinstance(self.results_per_page, bool) or self.results_per_page < 1
-        ):
-            raise ValueError("results_per_page must be a positive integer")
-
-    @property
-    def effective_results_per_page(self) -> int:
-        """Configured page size or the backend's default."""
-        if self.results_per_page is not None:
-            return self.results_per_page
-        return self.backend.default_results_per_page
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +82,6 @@ class RetryNextKey:
 
     reason: str
     kind: KeyFailureKind
-    retry_after_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,11 +136,6 @@ class SerpApiClient:
     def search(self, request: SearchRequest) -> tuple[SearchResult, ...]:
         """Query SerpAPI using round-robin keys and fallback on key/quota errors."""
         secrets = self._key_ring.keys
-        max_results = (
-            request.effective_results_per_page
-            if request.backend is Backend.GOOGLE_IMAGES
-            else request.results_per_page
-        )
 
         for api_key in self._key_ring.order():
             params = build_query_params(request, api_key)
@@ -172,15 +153,11 @@ class SerpApiClient:
                 )
                 return ()
 
-            status_code = response.status_code
             payload, json_error = _decode_json(response)
-            headers = _extract_headers(response)
             outcome = classify_response(
-                status_code,
+                response.status_code,
                 payload,
-                headers,
                 backend=request.backend,
-                max_results=max_results,
                 json_error=json_error,
             )
 
@@ -191,8 +168,8 @@ class SerpApiClient:
                 case EmptyResults():
                     self._key_ring.mark_succeeded(api_key)
                     return ()
-                case RetryNextKey(reason=reason, kind=kind, retry_after_s=retry_after_s):
-                    self._key_ring.mark_failed(api_key, kind=kind, retry_after_s=retry_after_s)
+                case RetryNextKey(reason=reason, kind=kind):
+                    self._key_ring.mark_failed(api_key, kind=kind)
                     self._logger.warning(
                         "SerpAPI key rejected (%s); trying next key if available",
                         redact_secrets(reason, secrets),
@@ -217,7 +194,6 @@ class SerpApiClient:
 
 def build_query_params(request: SearchRequest, api_key: str) -> dict[str, str | int]:
     """Encode a ``SearchRequest`` into SerpAPI query parameters."""
-    page_size = request.effective_results_per_page
     params: dict[str, str | int] = {
         "engine": request.backend.value,
         "q": request.query,
@@ -227,10 +203,7 @@ def build_query_params(request: SearchRequest, api_key: str) -> dict[str, str | 
     if request.backend is Backend.GOOGLE_IMAGES:
         params["ijn"] = request.pageno - 1
     else:
-        params["start"] = (request.pageno - 1) * page_size
-        # SerpAPI's Google web backend defaults to 10; send num only when overridden.
-        if page_size != DEFAULT_WEB_RESULTS_PER_PAGE:
-            params["num"] = page_size
+        params["start"] = (request.pageno - 1) * GOOGLE_PAGE_SIZE
 
     if request.safesearch is not None:
         params["safe"] = request.safesearch.to_serpapi()
@@ -244,25 +217,16 @@ def build_query_params(request: SearchRequest, api_key: str) -> dict[str, str | 
     return params
 
 
-def parse_results(
-    payload: Mapping[object, object],
-    backend: Backend,
-    *,
-    max_results: int | None = None,
-) -> tuple[SearchResult, ...]:
+def parse_results(payload: Mapping[object, object], backend: Backend) -> tuple[SearchResult, ...]:
     """Parse a SerpAPI JSON payload into normalized domain results."""
     match backend:
         case Backend.GOOGLE:
-            return parse_web_results(payload, max_results=max_results)
+            return parse_web_results(payload)
         case Backend.GOOGLE_IMAGES:
-            return parse_image_results(payload, max_results=max_results)
+            return parse_image_results(payload)
 
 
-def parse_web_results(
-    payload: Mapping[object, object],
-    *,
-    max_results: int | None = None,
-) -> tuple[SearchResult, ...]:
+def parse_web_results(payload: Mapping[object, object]) -> tuple[SearchResult, ...]:
     """Parse ``organic_results`` from SerpAPI's ``google`` backend."""
     raw_items = _as_object_list(payload.get("organic_results"))
     if raw_items is None:
@@ -279,16 +243,10 @@ def parse_web_results(
             continue
         content = _clean_str(item_map.get("snippet"))
         results.append(WebResult(url=url, title=title, content=content))
-        if max_results is not None and len(results) >= max_results:
-            break
     return tuple(results)
 
 
-def parse_image_results(
-    payload: Mapping[object, object],
-    *,
-    max_results: int | None = None,
-) -> tuple[SearchResult, ...]:
+def parse_image_results(payload: Mapping[object, object]) -> tuple[SearchResult, ...]:
     """Parse ``images_results`` from SerpAPI's ``google_images`` backend."""
     raw_items = _as_object_list(payload.get("images_results"))
     if raw_items is None:
@@ -317,23 +275,21 @@ def parse_image_results(
                 ),
             )
         )
-        if max_results is not None and len(results) >= max_results:
-            break
     return tuple(results)
 
 
 def classify_response(
     status_code: int,
     payload: object,
-    headers: Mapping[str, str] | None = None,
     *,
     backend: Backend,
-    max_results: int | None = None,
     json_error: str | None = None,
-    now: datetime | None = None,
 ) -> ResponseOutcome:
-    """Classify an HTTP status, headers, and decoded JSON payload into an explicit outcome."""
-    retry_after = parse_retry_after(headers, now=now)
+    """Classify an HTTP status and decoded JSON payload into an explicit outcome.
+
+    SerpAPI signals key problems with HTTP status: 401 and 403 for a bad or
+    disabled key, 429 for an exhausted hourly rate or monthly quota.
+    """
     payload_map = _as_mapping(payload) if json_error is None else None
 
     if status_code in {401, 403}:
@@ -341,12 +297,8 @@ def classify_response(
         return RetryNextKey(reason=redact_secrets(message), kind=KeyFailureKind.AUTH)
 
     if status_code == 429:
-        message = _extract_error(payload_map) or "HTTP 429 rate/quota limit"
-        return RetryNextKey(
-            reason=redact_secrets(message),
-            kind=KeyFailureKind.RATE_LIMIT,
-            retry_after_s=retry_after,
-        )
+        message = _extract_error(payload_map) or "HTTP 429"
+        return RetryNextKey(reason=redact_secrets(message), kind=KeyFailureKind.RATE_LIMIT)
 
     if json_error is not None:
         if status_code >= 400:
@@ -368,35 +320,7 @@ def classify_response(
     if status_code >= 400:
         return UpstreamError(status_code=status_code, message=f"HTTP {status_code}")
 
-    return Success(results=parse_results(payload_map, backend, max_results=max_results))
-
-
-def parse_retry_after(
-    headers: Mapping[str, str] | None,
-    *,
-    now: datetime | None = None,
-) -> float | None:
-    """Parse an HTTP ``Retry-After`` header (seconds or RFC 9110 HTTP-date)."""
-    if not headers:
-        return None
-
-    raw_value: str | None = None
-    for key, value in headers.items():
-        if key.casefold() == "retry-after":
-            raw_value = value.strip()
-            break
-
-    if not raw_value:
-        return None
-
-    try:
-        seconds = float(raw_value)
-    except ValueError:
-        return _parse_http_date_retry_after(raw_value, now=now)
-
-    if not math.isfinite(seconds) or seconds < 0:
-        return None
-    return min(seconds, MAX_RETRY_AFTER_S)
+    return Success(results=parse_results(payload_map, backend))
 
 
 def redact_secrets(text: str, secrets: Sequence[str] = ()) -> str:
@@ -414,31 +338,13 @@ def redact_secrets(text: str, secrets: Sequence[str] = ()) -> str:
 
 
 def _is_empty_success(payload_map: Mapping[object, object]) -> bool:
+    """Whether SerpAPI reports a finished search that matched nothing.
+
+    SerpAPI returns 200 with an ``error`` string for an empty result set, and
+    marks the search as ``Success`` in ``search_metadata``.
+    """
     metadata = _as_mapping(payload_map.get("search_metadata"))
-    if metadata is not None and metadata.get("status") == "Success":
-        return True
-    search_info = _as_mapping(payload_map.get("search_information"))
-    return search_info is not None and search_info.get("organic_results_state") == "Fully empty"
-
-
-def _parse_http_date_retry_after(raw_value: str, *, now: datetime | None) -> float | None:
-    try:
-        parsed = parsedate_to_datetime(raw_value)
-    except (ValueError, TypeError):
-        return None
-
-    target = parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
-    if now is None:
-        current = datetime.now(timezone.utc)
-    elif now.tzinfo is None:
-        current = now.replace(tzinfo=timezone.utc)
-    else:
-        current = now
-
-    delta = (target - current).total_seconds()
-    if not math.isfinite(delta):
-        return None
-    return min(max(delta, 0.0), MAX_RETRY_AFTER_S)
+    return metadata is not None and metadata.get("status") == "Success"
 
 
 def _decode_json(response: HttpResponse) -> tuple[object, str | None]:
@@ -446,14 +352,6 @@ def _decode_json(response: HttpResponse) -> tuple[object, str | None]:
         return response.json(), None
     except (ValueError, TypeError) as exc:
         return None, str(exc) or exc.__class__.__name__
-
-
-def _extract_headers(response: HttpResponse) -> Mapping[str, str] | None:
-    raw_headers = getattr(response, "headers", None)
-    if not isinstance(raw_headers, Mapping):
-        return None
-    header_map = cast(Mapping[object, object], raw_headers)
-    return {str(key): str(val) for key, val in header_map.items()}
 
 
 def _as_mapping(value: object) -> Mapping[object, object] | None:

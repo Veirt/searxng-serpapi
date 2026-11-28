@@ -44,8 +44,8 @@ def test_keyring_orders_all_cooling_keys_by_soonest_expiry() -> None:
     clock = FakeClock()
     ring = KeyRing(["k1", "k2"], cooldown_s=30.0, clock=clock)
 
-    ring.mark_failed("k1", retry_after_s=60.0)
-    ring.mark_failed("k2", retry_after_s=10.0)
+    ring.mark_failed("k1", kind=KeyFailureKind.AUTH)
+    ring.mark_failed("k2", kind=KeyFailureKind.RATE_LIMIT)
 
     assert ring.order() == ("k2", "k1")
 
