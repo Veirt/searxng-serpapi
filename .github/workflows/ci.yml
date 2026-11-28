@@ -4,42 +4,119 @@ on:
   push:
     branches: [master]
   pull_request:
-    paths-ignore:
-      - "**/*.md"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
+  lint:
+    name: Lint and type check
     runs-on: ubuntu-26.04
-
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Install locked dependencies
         run: uv sync --frozen
 
-      - name: Check formatting and lint
-        run: |
-          uv run ruff format --check .
-          uv run ruff check .
+      - name: Check lockfile is current
+        run: uv lock --check
+
+      - name: Check formatting
+        run: uv run ruff format --check .
+
+      - name: Lint
+        run: uv run ruff check .
 
       - name: Type check
         run: uv run pyright
 
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest version requires-python allows, and the one in .python-version.
+        python-version: ["3.10", "3.15"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Install locked dependencies
+        run: uv sync --frozen
+
       - name: Run tests
         run: uv run pytest -v
 
-      - name: Build package
+  build:
+    name: Build package
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Build sdist and wheel
         run: uv build --no-sources
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Single stable check for branch protection. It fails on failure, cancellation,
+  # and skipped jobs, so a job that did not run cannot count as a pass.
+  ci:
+    name: CI
+    if: always()
+    needs: [lint, test, build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed
+        env:
+          LINT: ${{ needs.lint.result }}
+          TEST: ${{ needs.test.result }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          for result in "$LINT" "$TEST" "$BUILD"; do
+            if [ "$result" != "success" ]; then
+              echo "A required job finished with result: $result"
+              exit 1
+            fi
+          done
